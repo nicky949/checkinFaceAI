@@ -1,0 +1,26 @@
+# Environment variables (không bao giờ commit bí mật lên Git)
+.env
+ai-service/.env
+frontend/.env
+
+# Python AI Service
+ai-service/venv/
+**/__pycache__/
+*.py[cod]
+
+# Java Spring Boot Backend
+backend/target/
+backend/.mvn/
+*.class
+*.jar
+
+# ReactJS Frontend
+frontend/node_modules/
+frontend/dist/
+
+# IDE & OS
+.vscode/
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
