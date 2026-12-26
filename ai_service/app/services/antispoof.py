@@ -1,10 +1,13 @@
 import os
+from collections import OrderedDict
 from typing import Optional, Tuple
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from PIL import Image
-from torchvision import transforms
+
+from app.models.minifasnet import MiniFASNetV2
 
 
 def crop_scaled_box(
@@ -14,9 +17,8 @@ def crop_scaled_box(
     out_size: Tuple[int, int] = (80, 80),
 ) -> Image.Image:
     """
-    Cắt vùng khuôn mặt mở rộng theo hệ số scale (mặc định 2.7) để lấy thêm
-    bối cảnh xung quanh khuôn mặt (viền điện thoại, giấy in...) phục vụ Anti-Spoof,
-    sau đó resize về kích thước out_size (mặc định 80x80).
+    Cắt vùng khuôn mặt mở rộng theo hệ số scale (2.7) để lấy thêm bối cảnh xung quanh
+    (viền điện thoại, giấy in...) rồi resize về 80x80 cho MiniFASNetV2.
     """
     img_w, img_h = pil_img.size
     x1, y1, x2, y2 = [float(v) for v in box]
@@ -34,7 +36,6 @@ def crop_scaled_box(
     nx2 = min(img_w, int(round(center_x + new_w / 2.0)))
     ny2 = min(img_h, int(round(center_y + new_h / 2.0)))
 
-    # Đảm bảo vùng cắt hợp lệ ngay cả khi box ở sát mép ảnh
     if nx2 <= nx1 or ny2 <= ny1:
         return pil_img.resize(out_size, Image.BILINEAR)
 
@@ -44,9 +45,7 @@ def crop_scaled_box(
 
 class PassiveAntiSpoofGate:
     """
-    Cổng kiểm tra chống giả mạo thụ động (Passive Anti-Spoofing).
-    - Khi model=None (mặc định ở Phase 2-6): thuộc tính ready = False, hệ thống bỏ qua bước check spoof.
-    - Khi đã nạp model MiniFASNetV2 (Phase 7): ready = True, tính xác suất mặt thật (liveness_score).
+    Cổng kiểm tra chống giả mạo thụ động (MiniFASNetV2).
     """
 
     def __init__(
@@ -62,17 +61,15 @@ class PassiveAntiSpoofGate:
         self.scale = scale
         self.out_size = out_size
         self.real_threshold = real_threshold
-        self.transform = transforms.Compose([transforms.ToTensor()])
 
     @property
     def ready(self) -> bool:
-        """Trả về True nếu model Anti-Spoof đã được nạp và sẵn sàng suy luận."""
         return self.model is not None
 
     def predict_real_prob(self, pil_img: Image.Image, box) -> Optional[float]:
         """
         Dự đoán xác suất khuôn mặt thật (0.0 -> 1.0).
-        Trả về None nếu Anti-Spoof chưa được bật (ready == False).
+        Chuẩn đầu vào MiniFASNetV2: ảnh 80x80, thứ tự kênh BGR, thang [0..255].
         """
         if not self.ready:
             return None
@@ -83,12 +80,15 @@ class PassiveAntiSpoofGate:
             scale=self.scale,
             out_size=self.out_size,
         )
-        tensor = self.transform(face_patch).unsqueeze(0).to(self.device)
+        # Chuyển PIL RGB -> numpy BGR float32 (giữ nguyên thang [0..255]) -> tensor (1, 3, 80, 80)
+        rgb_arr = np.asarray(face_patch, dtype=np.float32)
+        bgr_arr = rgb_arr[:, :, ::-1].copy()
+        tensor = torch.from_numpy(bgr_arr).permute(2, 0, 1).unsqueeze(0).to(self.device)
 
         with torch.no_grad():
             logits = self.model(tensor)
             probs = F.softmax(logits, dim=1)
-            # Lớp 1 thường là nhãn mặt thật (real) trong MiniFASNetV2
+            # Trong Silent-Face-Anti-Spoofing (3 lớp): index 1 là lớp khuôn mặt thật (Real)
             real_prob = float(probs[0, 1].item())
 
         return real_prob
@@ -102,8 +102,8 @@ def load_antispoof_gate(
     real_threshold: float = 0.50,
 ) -> PassiveAntiSpoofGate:
     """
-    Khởi tạo PassiveAntiSpoofGate dựa trên cấu hình.
-    Trong Phase 2-6 (ANTI_SPOOF_ENABLED=False), luôn trả về gate với model=None.
+    Khởi tạo PassiveAntiSpoofGate.
+    Khi enabled=True và có file trọng số .pth hợp lệ -> nạp MiniFASNetV2.
     """
     if not enabled:
         return PassiveAntiSpoofGate(
@@ -125,14 +125,21 @@ def load_antispoof_gate(
             real_threshold=real_threshold,
         )
 
-    # Phase 7 sẽ bổ sung nạp kiến trúc MiniFASNetV2 và trọng số .pth tại đây
-    print(
-        "[AntiSpoof] Chưa nạp kiến trúc MiniFASNetV2 (để dành Phase 7). "
-        "Tạm tắt Anti-Spoof."
-    )
+    model = MiniFASNetV2(conv6_kernel=(5, 5), num_classes=3)
+    state_dict = torch.load(weight_path, map_location=device, weights_only=False)
+
+    # Xử lý tiền tố "module." nếu file weights được lưu từ nn.DataParallel
+    first_key = next(iter(state_dict))
+    if first_key.startswith("module."):
+        cleaned = OrderedDict((k[7:], v) for k, v in state_dict.items())
+        model.load_state_dict(cleaned)
+    else:
+        model.load_state_dict(state_dict)
+
+    print(f"[AntiSpoof] Đã nạp thành công MiniFASNetV2 từ '{weight_path}' (threshold={real_threshold}).")
     return PassiveAntiSpoofGate(
         device=device,
-        model=None,
+        model=model,
         scale=scale,
         real_threshold=real_threshold,
     )

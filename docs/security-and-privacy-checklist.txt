@@ -1,0 +1,11 @@
+================================================================================
+SECURITY & PRIVACY CHECKLIST (TASK P7-T5)
+================================================================================
+[x] 1. Không lưu ảnh khuôn mặt gốc xuống ổ cứng server hay database.
+[x] 2. Không có API Spring Boot nào trả trường embedding_json ra ReactJS.
+[x] 3. Python AI Service chỉ lắng nghe nội bộ 127.0.0.1:8000 và bắt buộc X-Internal-Api-Key.
+[x] 4. ReactJS chỉ gọi Spring Boot (8080), không gọi trực tiếp Python (8000) hay MySQL.
+[x] 5. CORS chỉ cho phép đúng origin Frontend (http://localhost:5173).
+[x] 6. Trang Đăng ký có checkbox đồng ý lưu vector sinh trắc học & trang Users cho phép Xóa khuôn mặt.
+[x] 7. Anti-Spoofing MiniFASNetV2 chặn ảnh giả trên màn hình điện thoại (SPOOF_DETECTED).
+[x] 8. File .env chứa mật khẩu/API key đã được đưa vào .gitignore.
